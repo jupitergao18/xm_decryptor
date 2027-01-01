@@ -170,15 +170,22 @@ impl XMInfo {
             "m4a"
         };
 
-        format!(
-            "{} - {} - {}.{}",
+        let raw_stem = format!(
+            "{} - {} - {}",
             // self.artist.clone().unwrap_or_default(),
             self.album.clone().unwrap_or_default(),
             self.tracknumber,
             self.title.clone().unwrap_or_default(),
-            ext_name
-        )
-        .replace(['\\', ':', '/', '*', '?', '\"', '<', '>', '|'], "")
+        );
+        let sanitized_stem: String = raw_stem
+            .chars()
+            .filter(|&c| {
+                !c.is_control()
+                    && !matches!(c, '\\' | ':' | '/' | '*' | '?' | '"' | '<' | '>' | '|')
+            })
+            .collect();
+        let sanitized_stem = sanitized_stem.trim_end_matches([' ', '.']);
+        format!("{sanitized_stem}.{ext_name}")
     }
 }
 
@@ -208,5 +215,52 @@ mod base64_util {
         base64::engine::general_purpose::STANDARD
             .decode(input)
             .map_err(|e| e.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_name_strips_nul_and_control_chars_from_metadata() {
+        let info = XMInfo {
+            album: Some("白夜剧场\0小沈阳\0秦海璐\r\n".to_string()),
+            tracknumber: 43,
+            title: Some("特殊的记忆/下:测试\0".to_string()),
+            ..Default::default()
+        };
+
+        let name = info.file_name(b"ftypM4A ");
+        assert!(
+            !name.chars().any(|c| c.is_control()),
+            "file_name still contains control characters: {:?}",
+            name
+        );
+        assert_eq!(name, "白夜剧场小沈阳秦海璐 - 43 - 特殊的记忆下测试.m4a");
+
+        // Verify the generated filename can actually be written on the filesystem.
+        let dir = std::env::temp_dir().join(format!(
+            "xm_decryptor_test_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join(&name);
+        let write_res = std::fs::write(&target, b"test");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(write_res.is_ok(), "failed to write {:?}: {:?}", target, write_res);
+    }
+
+    #[test]
+    fn file_name_preserves_normal_format_and_extension() {
+        let info = XMInfo {
+            album: Some("示例专辑".to_string()),
+            tracknumber: 1,
+            title: Some("第一集".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(info.file_name(b"ID3mp3"), "示例专辑 - 1 - 第一集.mp3");
+        assert_eq!(info.file_name(b"fLaC"), "示例专辑 - 1 - 第一集.flac");
     }
 }
